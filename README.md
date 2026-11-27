@@ -19,7 +19,7 @@ A lightweight, zero-dependency Linux daemon that watches your Minecraft `systemd
 Run this single command in your terminal:
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/TempeNava/mc-discord-status/main/install.sh](https://raw.githubusercontent.com/TempeNava/mc-discord-status/main/install.sh) | bash
+curl -fsSL https://raw.githubusercontent.com/TempeNava/mc-discord-status/main/install.sh | bash
 ```
 
 The interactive setup will prompt you for:
