@@ -1,56 +1,67 @@
 # mc-discord-status
 
-A lightweight, zero-dependency Linux daemon that watches your Minecraft `systemd` user services and posts live-updating status embeds (Starting, Online, Offline, and Crash alerts) to Discord via Webhooks.
+Posts the status of your Minecraft server to Discord. It watches the logs of a `systemd` user service and uses only Python's standard library.
 
-## Features
-- **Live Message Editing:** Updates a single Discord status card in-place as your server changes state or players join/leave, keeping your channel clean.
-- **Player Count Tracking:** Displays the live count and usernames of online players directly on the status card.
-- **Separate Crash Alerts:** Detects unexpected errors/crashes and posts an alert to a dedicated crash webhook channel (or your main channel).
-- **One-Command Setup:** Downloads, installs, and configures everything in a single terminal command.
-- **Survives Reboots:** Automatically configures `systemd --user` and enables user lingering so notifications start on boot alongside your server.
-- **Zero Dependencies:** Uses only Python 3's built-in standard library.
+## What it shows
+
+| Card | When |
+| :--- | :--- |
+| 🟡 Starting | Minecraft logs its version |
+| 🟢 Online | Minecraft prints its full `Done (…s)! For help, type "help"` line. Lists online players. |
+| 🔴 Offline | The server begins a normal stop |
+| 💥 Crashed | A fatal log message appears, or the service fails |
+
+- One status card is edited in place as the server changes state and players join or leave.
+- A crash also sends a separate alert, to a second channel if you set one. With one channel, you see both the updated card and the alert.
+- Ordinary mod exceptions and player chat do not trigger events.
 
 ## Requirements
-- Linux with `systemd`
+
+- Linux with `systemd`, with your server running as a **user** service
 - Python 3.8+
-- `curl`
-- A Discord Webhook URL (**Channel Settings → Integrations → Webhooks → New Webhook**)
+- `curl` (for the installer)
+- A Discord webhook URL (**Channel Settings → Integrations → Webhooks → New Webhook**)
 
-## Quick Install (One-Command Setup)
-
-Run this single command in your terminal:
+## Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TempeNava/mc-discord-status/main/install.sh | bash
 ```
 
-The interactive setup will prompt you for:
-1. **Main Discord Webhook URL** (stored privately at `~/.config/mc-discord/config.json` with `chmod 600`).
-2. **Crash Webhook URL** *(optional)* — press Enter to reuse your main webhook, or paste a separate channel's webhook for crash alerts.
-3. **Service names** to monitor (comma-separated, e.g., `linggango,minecraft`).
+Setup asks for:
 
-Once finished, the watcher starts immediately and is enabled to start automatically every time your machine reboots.
+1. The main webhook URL
+2. A crash webhook URL (optional, press Enter to use the main one)
+3. Service names, comma-separated (for example `linggango,minecraft`)
 
-## Command Reference
+It installs the script to `~/.local/bin/mc-discord`, saves the webhooks to `~/.config/mc-discord/config.json` (readable only by you), and starts one watcher per service, also after reboots.
 
-### CLI Commands (`mc-discord`)
-*(Note: If `~/.local/bin` is not in your `$PATH`, use `~/.local/bin/mc-discord` instead.)*
+Setup replaces any existing `~/.config/systemd/user/mc-discord@.service`.
 
-| Command | Description |
-| :--- | :--- |
-| `mc-discord --setup` | Re-run the setup wizard to change Webhook URLs or add new servers. |
-| `mc-discord --watch <service>` | Run the log watcher manually in the foreground (useful for debugging). |
-| `mc-discord --help` | Show available CLI options. |
+## Update
 
-### Service Management (`systemd`)
-Replace `<service>` with your Minecraft service name (for example, `linggango`):
+Run the install command again. Setup asks for your settings again.
+
+## Commands
+
+Use `~/.local/bin/mc-discord` if `mc-discord` is not found. Replace `linggango` with your service name.
 
 | Task | Command |
 | :--- | :--- |
-| **Check watcher status** | `systemctl --user status mc-discord@<service>` |
-| **Start watcher** | `systemctl --user start mc-discord@<service>` |
-| **Stop watcher** | `systemctl --user stop mc-discord@<service>` |
-| **Restart watcher** | `systemctl --user restart mc-discord@<service>` |
-| **Enable on boot** | `systemctl --user enable --now mc-discord@<service>` |
-| **Disable on boot** | `systemctl --user disable --now mc-discord@<service>` |
-| **View live watcher logs** | `journalctl --user -u mc-discord
+| Change settings or add servers | `mc-discord --setup` |
+| Watcher status | `systemctl --user status mc-discord@linggango` |
+| Restart watcher | `systemctl --user restart mc-discord@linggango` |
+| Stop and disable watcher | `systemctl --user disable --now mc-discord@linggango` |
+| Watcher logs | `journalctl --user -u mc-discord@linggango -f` |
+
+## Troubleshooting
+
+- **No messages:** check the watcher logs. The watcher only sees log lines written while it is running.
+- **Wrong or early status:** look at what the server logged with `journalctl --user -u linggango -b`.
+- **Notifications appear twice:** another notifier is probably running too. Disable one.
+
+## Tests
+
+```bash
+python3 test_mc_discord.py
+```

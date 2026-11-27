@@ -1,0 +1,61 @@
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("mc", Path(__file__).with_name("mc-discord.py"))
+mc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mc)
+
+P = "[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer]: "
+DONE = P + 'Done (95.123s)! For help, type "help"'
+
+
+class HandleLine(unittest.TestCase):
+    def run_lines(self, *lines):
+        state = {"message_id": None, "players": []}
+        with patch.object(mc, "save_server_state"), patch.object(mc, "send_or_edit_embed") as send:
+            for line in lines:
+                mc.handle_line(line, "s", state, "main", "crash")
+        return state, [c.args[3] for c in send.call_args_list]
+
+    def test_early_done_and_chat_ignored(self):
+        _, sent = self.run_lines(
+            P + "Done (12 ms)",
+            P + "<Bob> hi",
+            P + '<Bob> x]: Done (1s)! For help, type "help"',
+        )
+        self.assertEqual(sent, [])
+
+    def test_normal_run(self):
+        state, sent = self.run_lines(
+            P + "Starting minecraft server version 1.20.1",
+            DONE,
+            P + "Bob joined the game",
+            P + "java.lang.Exception: harmless mod noise",
+            P + "Stopping server",
+            "s.service: Failed with result 'exit-code'.",
+        )
+        self.assertEqual(sent, ["starting", "open", "open", "closing"])
+        self.assertEqual(state["players"], [])
+
+    def test_crash_alerts_once(self):
+        _, sent = self.run_lines(
+            DONE,
+            P + "Encountered an unexpected exception",
+            P + "Stopping server",
+            "s.service: Failed with result 'exit-code'.",
+        )
+        self.assertEqual(sent, ["open", "crashed", "crashed"])
+
+    def test_crash_while_loading_after_stop(self):
+        _, sent = self.run_lines(
+            P + "Stopping server",
+            "Started s.service - Minecraft.",
+            "s.service: Failed with result 'exit-code'.",
+        )
+        self.assertEqual(sent, ["closing", "crashed", "crashed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

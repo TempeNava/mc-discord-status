@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,17 +65,16 @@ def save_server_state(server_name: str, state_data: dict):
     sf.write_text(json.dumps(state_data, indent=2))
 
 
-def send_or_edit_embed(webhook_url: str, server_name: str, state_key: str, extra: str = ""):
-    config = load_config()
-    server_state = load_server_state(server_name)
-    
+def send_or_edit_embed(webhook_url: str, server_name: str, server_state: dict, state_key: str,
+                       extra: str = "", alert: bool = False):
+    """Edit the live status card, or post a new one. alert=True posts a one-off message."""
     state = STATES[state_key]
     desc = state["description"]
     
     players = server_state.get("players", [])
     if state_key == "open":
         if players:
-            desc += f"\n\n👥 **Online Players ({len(players)}):** " + ", in `".join(players) + "`"
+            desc += f"\n\n👥 **Online Players ({len(players)}):** " + ", ".join(f"`{p}`" for p in players)
         else:
             desc += f"\n\n👥 **Online Players (0):** None"
             
@@ -94,10 +94,8 @@ def send_or_edit_embed(webhook_url: str, server_name: str, state_key: str, extra
         ],
     }
 
-    message_id = server_state.get("message_id")
-    
-    # If we have an existing message ID, PATCH (edit) it; otherwise POST a new one
-    if message_id and state_key in ["starting", "open", "closing"]:
+    message_id = None if alert else server_state.get("message_id")
+    if message_id:
         target_url = f"{webhook_url}/messages/{message_id}"
         method = "PATCH"
     else:
@@ -116,17 +114,15 @@ def send_or_edit_embed(webhook_url: str, server_name: str, state_key: str, extra
     
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
-            if method == "POST":
-                res_data = json.loads(resp.read().decode())
-                server_state["message_id"] = res_data.get("id")
+            if method == "POST" and not alert:
+                server_state["message_id"] = json.loads(resp.read().decode()).get("id")
                 save_server_state(server_name, server_state)
     except Exception as e:
         print(f"Failed to send/edit webhook message: {e}", file=sys.stderr)
-        # If editing failed because message was deleted, reset message_id and post fresh
-        if method == "PATCH":
+        # Post a fresh card only if the old one was deleted, not on a network blip.
+        if method == "PATCH" and isinstance(e, urllib.error.HTTPError) and e.code == 404:
             server_state["message_id"] = None
-            save_server_state(server_name, server_state)
-            send_or_edit_embed(webhook_url, server_name, state_key, extra)
+            send_or_edit_embed(webhook_url, server_name, server_state, state_key, extra)
 
 
 def run_setup():
@@ -160,7 +156,7 @@ def run_setup():
     SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
     unit_content = f"""[Unit]
 Description=Discord stylized status messages for %i
-After=network-online.target {servers[0]}.service
+After=network-online.target %i.service
 
 [Service]
 ExecStart={installed_script} --watch %i
@@ -177,10 +173,65 @@ WantedBy=default.target
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     
     for srv in servers:
-        subprocess.run(["systemctl", "--user", "enable", "--now", f"mc-discord@{srv}"], check=True)
+        subprocess.run(["systemctl", "--user", "enable", f"mc-discord@{srv}"], check=True)
+        # restart, so re-running setup also loads the new script
+        subprocess.run(["systemctl", "--user", "restart", f"mc-discord@{srv}"], check=True)
         print(f"[OK] Enabled & started mc-discord@{srv}")
 
     print("\nSetup complete!")
+
+
+# Server log lines only: no "<" before the message, so player chat cannot fake an event.
+LOG = r"^[^<]*\]: "
+RE_STARTING = re.compile(LOG + r"Starting minecraft server version (.+)")
+# The full vanilla ready line. Mods also print "Done (...)" while still loading.
+RE_DONE = re.compile(LOG + r'Done \(([\d.,]+s)\)! For help, type "help"')
+RE_STOPPING = re.compile(LOG + r"Stopping server$")
+RE_JOIN = re.compile(LOG + r"([A-Za-z0-9_]{3,16}) joined the game$")
+RE_LEAVE = re.compile(LOG + r"([A-Za-z0-9_]{3,16}) left the game$")
+# Only fatal messages: modded servers log harmless exceptions all the time.
+RE_CRASH = re.compile(
+    LOG + r"(Encountered an unexpected exception|Failed to start the minecraft server"
+    r"|This crash report has been saved to|Considering it to be crashed)"
+)
+# Written by systemd itself; catches kills and crashes during mod loading.
+RE_UNIT_FAILED = re.compile(r"^\S+\.service: Failed with result")
+RE_UNIT_START = re.compile(r"^(Starting|Started) ")
+
+
+def handle_line(line: str, server_name: str, state: dict, webhook_url: str, crash_webhook: str):
+    status = state.get("status")
+
+    def update(new_status: str, extra: str = ""):
+        state["status"] = new_status
+        if new_status != "open":
+            state["players"] = []
+        save_server_state(server_name, state)
+        send_or_edit_embed(webhook_url, server_name, state, new_status, extra)
+
+    if m := RE_STARTING.search(line):
+        update("starting", f"Version {m.group(1)}")
+    elif m := RE_DONE.search(line):
+        update("open", f"Loaded in {m.group(1)}")
+    elif RE_STOPPING.search(line):
+        if status != "crashed":
+            update("closing")
+    elif m := RE_JOIN.search(line) or RE_LEAVE.search(line):
+        player = m.group(1)
+        joined = bool(RE_JOIN.search(line))
+        if joined != (player in state["players"]):
+            state["players"].append(player) if joined else state["players"].remove(player)
+            save_server_state(server_name, state)
+            if status == "open":
+                send_or_edit_embed(webhook_url, server_name, state, "open")
+    elif (status in ("starting", "open") and RE_CRASH.search(line)) or (
+        status not in ("closing", "crashed") and RE_UNIT_FAILED.search(line)
+    ):
+        update("crashed", line[:100])
+        send_or_edit_embed(crash_webhook, server_name, state, "crashed", line[:100], alert=True)
+    elif status in ("closing", "crashed") and RE_UNIT_START.search(line):
+        state["status"] = None
+        save_server_state(server_name, state)
 
 
 def watch_server(server_name: str):
@@ -189,61 +240,13 @@ def watch_server(server_name: str):
     crash_webhook = config.get("crash_webhook", webhook_url)
 
     cmd = ["journalctl", "--user", "-u", server_name, "-f", "-n", "0", "-o", "cat"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
 
-    re_starting = re.compile(r"\]: Starting minecraft server version (.+)")
-    re_done = re.compile(r"\]: Done \(([^)]+)\)")
-    re_stopping = re.compile(r"\]: Stopping server")
-    re_join = re.compile(r"\]: ([A-Za-z0-9_]{3,16}) joined the game")
-    re_leave = re.compile(r"\]: ([A-Za-z0-9_]{3,16}) left the game")
-    re_crash = re.compile(r"(Exception|Error:|FATAL|Crash Report)", re.IGNORECASE)
-
-    server_state = load_server_state(server_name)
-    server_state["players"] = []
-    save_server_state(server_name, server_state)
-
-    is_running = False
+    state = load_server_state(server_name)
 
     assert proc.stdout is not None
     for line in proc.stdout:
-        line = line.strip()
-        
-        if m := re_starting.search(line):
-            is_running = True
-            server_state["players"] = []
-            save_server_state(server_name, server_state)
-            send_or_edit_embed(webhook_url, server_name, "starting", f"Version {m.group(1)}")
-            
-        elif m := re_done.search(line):
-            is_running = True
-            send_or_edit_embed(webhook_url, server_name, "open", f"Loaded in {m.group(1)}")
-            
-        elif re_stopping.search(line):
-            is_running = False
-            server_state["players"] = []
-            save_server_state(server_name, server_state)
-            send_or_edit_embed(webhook_url, server_name, "closing")
-            
-        elif m := re_join.search(line):
-            player = m.group(1)
-            if player not in server_state["players"]:
-                server_state["players"].append(player)
-                save_server_state(server_name, server_state)
-                if is_running:
-                    send_or_edit_embed(webhook_url, server_name, "open")
-                    
-        elif m := re_leave.search(line):
-            player = m.group(1)
-            if player in server_state["players"]:
-                server_state["players"].remove(player)
-                save_server_state(server_name, server_state)
-                if is_running:
-                    send_or_edit_embed(webhook_url, server_name, "open")
-                    
-        elif is_running and re_crash.search(line):
-            # Send crash alert to the separate crash webhook channel
-            send_or_edit_embed(crash_webhook, server_name, "crashed", line[:100])
-            is_running = False
+        handle_line(line.strip(), server_name, state, webhook_url, crash_webhook)
 
 
 def main():
