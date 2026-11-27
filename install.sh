@@ -7,8 +7,8 @@ TARGET="$BIN_DIR/mc-discord"
 
 mkdir -p "$BIN_DIR"
 echo "Downloading mc-discord..."
-curl -fsSL "$REPO_RAW/mc-discord.py" -o "$TARGET"
+curl -fsSL -m 15 "$REPO_RAW/mc-discord.py" -o "$TARGET"
 chmod +x "$TARGET"
 
-# Reconnect stdin to /dev/tty so interactive prompts work during curl | bash
+echo "Starting setup..."
 "$TARGET" --setup < /dev/tty
