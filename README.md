@@ -6,7 +6,7 @@ Posts the status of your Minecraft server to Discord. It watches the logs of a `
 
 | Card | When |
 | :--- | :--- |
-| 🟡 Starting | Minecraft logs its version |
+| 🟡 Starting | The service starts. After one full start, shows a countdown based on the last load time. |
 | 🟢 Online | ModernFix reports `Dedicated server took … seconds to load`. Without ModernFix, Minecraft's full `Done (…s)! For help, type "help"` line. Lists online players. |
 | 🔴 Offline | The server begins a normal stop |
 | 💥 Crashed | A fatal log message appears, or the service fails |
