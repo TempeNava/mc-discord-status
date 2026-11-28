@@ -6,11 +6,14 @@ Posts the status of your Minecraft server to Discord. It watches the logs of a `
 
 | Card | When |
 | :--- | :--- |
-| 🟡 Starting | Minecraft logs its version |
-| 🟢 Online | Minecraft prints its full `Done (…s)! For help, type "help"` line. Lists online players. |
+| 🟡 Starting | The service starts. After one full start, shows a countdown based on the last load time. |
+| 🟢 Online | ModernFix reports `Dedicated server took … seconds to load`. Without ModernFix, Minecraft's full `Done (…s)! For help, type "help"` line. Lists online players. |
 | 🔴 Offline | The server begins a normal stop |
 | 💥 Crashed | A fatal log message appears, or the service fails |
 
+- The Online card also shows the next restart (from `<service>-restart.timer`), the newest backup in `~/<service>/backups`, TPS, RAM, free disk, Chunky progress and a map link. It refreshes every 5 minutes. A detail that cannot be read is left out.
+- TPS and Chunky progress need a Podman container with the same name as the service, with RCON enabled.
+- Set the map link with `mc-discord --set-map http://your-address:8100`, then restart the watcher.
 - One status card is edited in place as the server changes state and players join or leave.
 - A crash also sends a separate alert, to a second channel if you set one. With one channel, you see both the updated card and the alert.
 - Ordinary mod exceptions and player chat do not trigger events.
