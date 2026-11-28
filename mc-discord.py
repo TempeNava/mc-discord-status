@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -78,6 +79,11 @@ def send_or_edit_embed(webhook_url: str, server_name: str, server_state: dict, s
         else:
             desc += f"\n\n👥 **Online Players (0):** None"
             
+    if state_key == "starting" and server_state.get("load_seconds") and server_state.get("started_at"):
+        # Discord renders this as a live countdown, so no repeated edits are needed.
+        eta = int(server_state["started_at"] + server_state["load_seconds"])
+        desc += f"\n\n⏳ **Expected ready:** <t:{eta}:R>"
+
     if extra:
         desc += f"\n**Details:** `{extra}`"
 
@@ -199,13 +205,19 @@ RE_CRASH = re.compile(
 )
 # Written by systemd itself; catches kills and crashes during mod loading.
 RE_UNIT_FAILED = re.compile(r"^\S+\.service: Failed with result")
-RE_UNIT_START = re.compile(r"^(Starting|Started) ")
+# systemd logs this at once; Minecraft's own first line only comes after Forge loads the mods.
+RE_UNIT_START = re.compile(r"^(Starting|Started) \S+\.service\b")
 
 
 def handle_line(line: str, server_name: str, state: dict, webhook_url: str, crash_webhook: str):
     status = state.get("status")
 
     def update(new_status: str, extra: str = ""):
+        # shortcut: if the watcher is down when a start ends, one estimate can be wrong.
+        if new_status == "starting" and state.get("status") != "starting":
+            state["started_at"] = time.time()
+        elif new_status == "open" and state.get("status") == "starting" and state.get("started_at"):
+            state["load_seconds"] = time.time() - state["started_at"]
         state["status"] = new_status
         if new_status != "open":
             state["players"] = []
@@ -241,9 +253,8 @@ def handle_line(line: str, server_name: str, state: dict, webhook_url: str, cras
     ):
         update("crashed", line[:100])
         send_or_edit_embed(crash_webhook, server_name, state, "crashed", line[:100], alert=True)
-    elif status in ("closing", "crashed") and RE_UNIT_START.search(line):
-        state["status"] = None
-        save_server_state(server_name, state)
+    elif status != "starting" and RE_UNIT_START.search(line):
+        update("starting")
 
 
 def watch_server(server_name: str):
