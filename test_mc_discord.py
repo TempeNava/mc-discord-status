@@ -39,6 +39,16 @@ class HandleLine(unittest.TestCase):
         self.assertEqual(sent, ["starting", "open", "open", "closing"])
         self.assertEqual(state["players"], [])
 
+    def test_modernfix_waits_for_load_report(self):
+        boot = [
+            "[10:11:40] [Server thread/WARN] [mixin/]: previously written by org.embeddedt.modernfix.common.X",
+            P + "Starting minecraft server version 1.20.1",
+            DONE,
+        ]
+        self.assertEqual(self.run_lines(*boot)[1], ["starting"])
+        report = "[10:13:30] [Server thread/WARN] [ModernFix/]: Dedicated server took 281.997 seconds to load"
+        self.assertEqual(self.run_lines(*boot, report)[1], ["starting", "open"])
+
     def test_crash_alerts_once(self):
         _, sent = self.run_lines(
             DONE,
