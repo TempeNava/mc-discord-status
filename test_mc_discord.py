@@ -70,6 +70,35 @@ class HandleLine(unittest.TestCase):
                 mc.send_or_edit_embed("https://x", "s", state, "starting")
         self.assertIn(b"<t:5300:R>", urlopen.call_args.args[0].data)
 
+    def test_modernfix_waits_for_load_report(self):
+        boot = [
+            "[10:11:40] [Server thread/WARN] [mixin/]: previously written by org.embeddedt.modernfix.common.X",
+            P + "Starting minecraft server version 1.20.1",
+            DONE,
+        ]
+        self.assertEqual(self.run_lines(*boot)[1], ["starting"])
+        report = "[10:13:30] [Server thread/WARN] [ModernFix/]: Dedicated server took 281.997 seconds to load"
+        self.assertEqual(self.run_lines(*boot, report)[1], ["starting", "open"])
+
+    def test_starting_as_soon_as_service_starts(self):
+        _, sent = self.run_lines(
+            P + "Stopping server",
+            "Starting s.service - Minecraft...",
+            "Started s.service - Minecraft.",
+        )
+        self.assertEqual(sent, ["closing", "starting"])
+
+    def test_estimate_uses_last_load_time(self):
+        with patch.object(mc.time, "time", side_effect=[1000, 1300]):
+            state, _ = self.run_lines("Starting s.service - Minecraft...", DONE)
+        self.assertEqual(state["load_seconds"], 300)
+        state["started_at"] = 5000
+        with patch.object(mc.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{"id": "1"}'
+            with patch.object(mc, "save_server_state"):
+                mc.send_or_edit_embed("https://x", "s", state, "starting")
+        self.assertIn(b"<t:5300:R>", urlopen.call_args.args[0].data)
+
     def test_crash_alerts_once(self):
         _, sent = self.run_lines(
             DONE,
@@ -122,3 +151,4 @@ class Details(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

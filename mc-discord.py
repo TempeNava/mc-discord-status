@@ -278,6 +278,9 @@ RE_DONE = re.compile(LOG + r'Done \(([\d.,]+s)\)! For help, type "help"')
 # Forge packs refuse logins long after "Done"; with ModernFix, wait for its load report instead.
 RE_MODERNFIX = re.compile(r"^[^<]*modernfix", re.IGNORECASE)
 RE_LOADED = re.compile(LOG + r"Dedicated server took ([\d.,]+) seconds to load")
+# Forge packs refuse logins long after "Done"; with ModernFix, wait for its load report instead.
+RE_MODERNFIX = re.compile(r"^[^<]*modernfix", re.IGNORECASE)
+RE_LOADED = re.compile(LOG + r"Dedicated server took ([\d.,]+) seconds to load")
 RE_STOPPING = re.compile(LOG + r"Stopping server$")
 RE_JOIN = re.compile(LOG + r"([A-Za-z0-9_]{3,16}) joined the game$")
 RE_LEAVE = re.compile(LOG + r"([A-Za-z0-9_]{3,16}) left the game$")
@@ -288,6 +291,8 @@ RE_CRASH = re.compile(
 )
 # Written by systemd itself; catches kills and crashes during mod loading.
 RE_UNIT_FAILED = re.compile(r"^\S+\.service: Failed with result")
+# systemd logs this at once; Minecraft's own first line only comes after Forge loads the mods.
+RE_UNIT_START = re.compile(r"^(Starting|Started) \S+\.service\b")
 # systemd logs this at once; Minecraft's own first line only comes after Forge loads the mods.
 RE_UNIT_START = re.compile(r"^(Starting|Started) \S+\.service\b")
 
@@ -301,9 +306,16 @@ def handle_line(line: str, server_name: str, state: dict, webhook_url: str, cras
             state["started_at"] = time.time()
         elif new_status == "open" and state.get("status") == "starting" and state.get("started_at"):
             state["load_seconds"] = time.time() - state["started_at"]
+        # shortcut: if the watcher is down when a start ends, one estimate can be wrong.
+        if new_status == "starting" and state.get("status") != "starting":
+            state["started_at"] = time.time()
+        elif new_status == "open" and state.get("status") == "starting" and state.get("started_at"):
+            state["load_seconds"] = time.time() - state["started_at"]
         state["status"] = new_status
         if new_status != "open":
             state["players"] = []
+        if new_status in ("closing", "crashed"):
+            state["modernfix"] = False
         if new_status in ("closing", "crashed"):
             state["modernfix"] = False
         save_server_state(server_name, state)
@@ -313,11 +325,19 @@ def handle_line(line: str, server_name: str, state: dict, webhook_url: str, cras
         state["modernfix"] = True
         save_server_state(server_name, state)
 
+    if RE_MODERNFIX.search(line) and not state.get("modernfix"):
+        state["modernfix"] = True
+        save_server_state(server_name, state)
+
     if m := RE_STARTING.search(line):
         update("starting", f"Version {m.group(1)}")
     elif m := RE_LOADED.search(line):
         update("open", f"Loaded in {m.group(1)}s")
+    elif m := RE_LOADED.search(line):
+        update("open", f"Loaded in {m.group(1)}s")
     elif m := RE_DONE.search(line):
+        if not state.get("modernfix"):
+            update("open", f"Loaded in {m.group(1)}")
         if not state.get("modernfix"):
             update("open", f"Loaded in {m.group(1)}")
     elif RE_STOPPING.search(line):
@@ -336,6 +356,8 @@ def handle_line(line: str, server_name: str, state: dict, webhook_url: str, cras
     ):
         update("crashed", line[:100])
         send_or_edit_embed(crash_webhook, server_name, state, "crashed", line[:100], alert=True)
+    elif status != "starting" and RE_UNIT_START.search(line):
+        update("starting")
     elif status != "starting" and RE_UNIT_START.search(line):
         update("starting")
 
@@ -402,3 +424,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
